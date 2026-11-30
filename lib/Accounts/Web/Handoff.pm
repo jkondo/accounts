@@ -149,7 +149,7 @@ sub issue {
       my $expires = $now + 60;
       $expires = $source->get ('expires') if $source->get ('expires') < $expires;
       my $grant = {
-        %$request, source_sk => $source->get ('sk'),
+        (map { $_ => $request->{$_} } qw(client challenge redirect_uri authentication)),
         source_session_id => $data->{session_id}, account_id => $data->{account_id},
         target_context => $c->{target_context}, client_info => $info,
       };
@@ -193,9 +193,18 @@ sub redeem {
         and ref $g->{authentication} eq 'HASH'
         and ($g->{authentication}->{method} // '') eq 'oauth'
         and grep { $_ eq ($g->{authentication}->{provider} // '') } @{$c->{providers}};
-    return $tr->select ('session', {
-      sk => $g->{source_sk}, sk_context => $c->{source_context}, expires => {'>', time},
-    }, source_name => 'master', lock => 'update')->then (sub {
+    # Resolve the public session ID through the existing history index.
+    # The grant does not retain a copy of the authentication credential.
+    return $tr->select ('session_recent_log', {
+      session_id => $g->{source_session_id}, sk_context => $c->{source_context},
+      account_id => $g->{account_id},
+    }, fields => ['sk'], source_name => 'master', lock => 'update')->then (sub {
+      my $history = $_[0]->first;
+      $class->invalid unless $history;
+      return $tr->select ('session', {
+        sk => $history->{sk}, sk_context => $c->{source_context}, expires => {'>', time},
+      }, source_name => 'master', lock => 'update');
+    })->then (sub {
       my $source = $_[0]->first_as_row;
       $class->invalid unless $source;
       my $d = $source->get ('data');

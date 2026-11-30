@@ -97,6 +97,11 @@ class Handoff(unittest.TestCase):
             f"INSERT INTO session VALUES ({quoted(self.sk)},'web-login',0,{time.time() + 600},{quoted(json.dumps(self.d))});"
         )
 
+        sql(
+            "INSERT INTO session_recent_log (sk,sk_context,session_id,account_id,timestamp,expires,data) "
+            f"VALUES ({quoted(self.sk)},'web-login',{self.aid},{self.aid},0,{time.time() + 600},'{{}}')"
+        )
+
     def update(self):
         sql(
             f"UPDATE session SET data={quoted(json.dumps(self.d))} WHERE sk={quoted(self.sk)}"
@@ -239,6 +244,27 @@ DELIMITER ;
         request("/session", {"sk_context": "web", "sk": body["sk"]})
         self.assertEqual(history(), audit)
 
+    def test_grant_contains_only_exchange_fields(self):
+        code = self.code()
+        key = "h1" + hashlib.sha256(code.encode()).hexdigest() + "0" * 34
+        grant = json.loads(sql("SELECT data FROM session WHERE sk=" + quoted(key)))
+        pending = self.d["handoff_request"]
+        self.assertEqual(
+            grant,
+            {
+                "handoff": {
+                    "client": "iphone",
+                    "target_context": "web",
+                    "client_info": {"platform": "ios"},
+                    "authentication": pending["authentication"],
+                    "challenge": pending["challenge"],
+                    "redirect_uri": pending["redirect_uri"],
+                    "source_session_id": str(self.aid),
+                    "account_id": str(self.aid),
+                }
+            },
+        )
+
     def test_invalid_client_info(self):
         for value in ("", "null", "[]", "1", "{", '{"label":"' + "x" * 1024 + '"}'):
             self.assertEqual(self.issue(client_info=value)[0], 400)
@@ -322,7 +348,14 @@ DELIMITER ;
 
     def test_source_logout(self):
         code = self.code()
-        sql("DELETE FROM session WHERE sk=" + quoted(self.sk))
+        status, _, _ = request(
+            "/session/delete",
+            {"session_id": str(self.aid), "session_sk_context": "web-login"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            sql("SELECT COUNT(*) FROM session WHERE sk=" + quoted(self.sk)), "0"
+        )
         self.assertEqual(self.redeem(code)[0], 400)
 
     def test_source_expiry(self):
