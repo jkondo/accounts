@@ -62,6 +62,11 @@ sub {
               $http->close_response_body;
             };
         };
+  } elsif ($path eq '/handoff-callback') {
+    # The handoff browser test forwards this callback to Accounts.
+    $http->set_response_header ('Cache-Control' => 'no-store');
+    $http->send_response_body_as_text ('OAuth callback received');
+    $http->close_response_body;
   } elsif ($path eq '/cb') {
     http_post
         url => qq<http://$host/cb>,

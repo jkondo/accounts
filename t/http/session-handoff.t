@@ -3,7 +3,6 @@ use warnings;
 use Path::Tiny;
 use lib glob path (__FILE__)->parent->parent->parent->child ('t_deps/lib');
 use Tests;
-use Promised::Command;
 use Digest::SHA qw(sha256);
 use MIME::Base64 qw(encode_base64url);
 
@@ -114,26 +113,4 @@ Test {
   });
 } n => 19, name => 'OAuth callback, agreement, handoff and ordinary Web session';
 
-Test {
-  my $current = shift;
-  my $fixture = $current->{servers_data};
-  my $cmd = Promised::Command->new ([
-    'python3', path (__FILE__)->absolute->parent->parent->parent->child ('t_deps/handoff-integration.py'),
-  ]);
-  my $db = {%{$fixture->{test_db}}};
-  $db->{host} = $db->{host}->to_ascii if ref $db->{host};
-  $cmd->envs->{HANDOFF_TEST_DB} = perl2json_bytes $db;
-  $cmd->envs->{HANDOFF_TEST_ORIGIN} = $fixture->{app_local_url}->get_origin->to_ascii;
-  $cmd->envs->{HANDOFF_TEST_BEARER} = $fixture->{app_bearer};
-  return $cmd->run->then (sub { return $cmd->wait })->then (sub {
-    my $result = $_[0];
-    test { is $result->exit_code, 0, 'HTTP and database invariants' } $current->c;
-  });
-} n => 1, timeout => 180, name => 'Handoff locking, rollback and lifetime';
-
-RUN additional_app_config => {
-  handoff_clients => {$client => {
-    source_context => 'web-login', target_context => 'web', providers => ['oauth2server', 'google'],
-    terms_version => 2, redirect_uri => $redirect,
-  }},
-};
+RUN;

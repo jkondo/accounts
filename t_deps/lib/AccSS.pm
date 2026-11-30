@@ -54,6 +54,13 @@ sub run ($%) {
           $config = {
             %$config,
 
+            # Used by the session-handoff tests, including shared test servers.
+            handoff_clients => {iphone => {
+              source_context => 'web-login', target_context => 'web',
+              redirect_uri => 'https://login.example.test/account/app/return',
+              providers => ['oauth2server', 'google'], terms_version => 2,
+            }},
+
             # for t/http/login-email.t
             login_email_rate_limit_ip_count => 3,
             login_email_rate_limit_ip_window => 600,
@@ -275,7 +282,10 @@ sub run ($%) {
           $args{receive_wd_data},
           $args{receive_mysqld_data},
         ])->then (sub {
-          $data->{test_db} = $_[0]->[1]->{local_dsn_options}->{accounts};
+          my $mysql = $_[0]->[1];
+          if ($mysql->{local_dsn_options}->{accounts}->{dbname} eq 'accounts_test') {
+            $data->{test_db_dsn} = $mysql->{local_dsn}->{accounts};
+          }
           
           $data->{app_local_url} = $self->local_url ('app');
           $data->{app_client_url} = $self->client_url ('app');

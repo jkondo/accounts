@@ -36,4 +36,8 @@
 
 ## テスト
 
-`./prove t/http/session-handoff.t` で、既存のOAuthテストサーバーによる一連のログインと、隔離したMariaDBを用いるHTTP・DB結合テストを実行する。後者では発行と交換の競合、期限・失効、コンテキスト分離、監査ログの書き込み失敗と再試行を検証する。Python 3とmysqlまたはmariadbクライアントを使用する。
+`./prove t/http/session-handoff*.t` で両方のテストを実行する。通常の `make test-http` にも含まれる。
+
+- `session-handoff.t` は既存のテスト用OAuthプロバイダーを使い、本人確認から規約同意、交換、通常セッションでの本人・履歴取得までを通す。
+- `session-handoff-storage.t` はテストサーバーの隔離MariaDB上にケースごとに専用のアカウントを用意し、競合、ロールバックと再試行、失効、用途分離、保存項目を検証する。各ケースは既存のPerlテストと同じ形式で結果を報告する。
+- `make test-browser` に含まれる `browser-session-handoff.t` はChromeでテスト用OAuthフォームを操作し、許可した場合の交換と、フォームを離れた場合に発行されないことを確認する。
