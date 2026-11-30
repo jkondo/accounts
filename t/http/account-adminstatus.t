@@ -163,6 +163,8 @@ Test {
 
 Test {
   my $current = shift;
+  # A generated key can also be the string "0".
+  $current->set_o (k2 => '0');
   return $current->create (
     [a1 => account => {
     }],
@@ -170,7 +172,7 @@ Test {
     return $current->post (['account', 'admin_status'], {
       admin_status => 3,
       source_ipaddr => $current->generate_key (k1 => {}),
-      source_ua => $current->generate_key (k2 => {}),
+      source_ua => $current->o ('k2'),
       source_data => perl2json_chars ({foo => $current->generate_key (k3 => {})}),
       operator_account_id => $current->generate_id (k4 => {}),
     }, account => 'a1');

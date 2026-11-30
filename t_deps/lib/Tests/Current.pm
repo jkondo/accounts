@@ -35,7 +35,7 @@ sub client_for ($$) {
 
 sub o ($$) {
   my ($self, $name) = @_;
-  return $self->{objects}->{$name} || die "Object |$name| not found";
+  return $self->{objects}->{$name} // die "Object |$name| not found";
 } # o
 
 sub set_o ($$$) {
