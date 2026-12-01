@@ -60,7 +60,6 @@ for my $approve (0, 1) {
         my $json = $_[0]->{json};
         $account_id = $json->{account_id};
         test { ok $json->{has_handoff}; ok defined $account_id } $current->c;
-        return $current->post (['agree'], {%$login, version => 2});
       })->then (sub {
         return $current->post ($issue, {%$login, client_info => '{}'});
       })->then (sub {

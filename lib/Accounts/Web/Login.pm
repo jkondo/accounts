@@ -221,8 +221,9 @@ sub login ($$$) {
       my $sk_context = $session_row->get ('sk_context');
       if (defined $app->bare_param ('handoff_client')) {
         return $app->send_error_json ({reason => 'Invalid handoff request'}) if $path->[0] ne 'login';
-        eval { Accounts::Web::Handoff->prepare ($app, $session_data, $sk_context, $server->{name}) };
-        return $app->send_error_json ({reason => 'Invalid handoff request'}) if $@;
+        Accounts::Web::Handoff->prepare ($app, $session_data, $sk_context, $server->{name})
+            or return $app->send_error_json ({reason => 'Invalid handoff request'});
+        $session_data->{action}->{select_account_on_multiple} = 1;
       }
       my $client_id = $app->config->get ($server->{name} . '.client_id.' . $sk_context) //
                       $app->config->get ($server->{name} . '.client_id');
@@ -442,6 +443,8 @@ sub login ($$$) {
             return $class->login_account ($app, $server, $session_data, $time)->then (sub {
               my $login_result = $_[0];
               if (defined $login_result->{multiple_accounts_found}) {
+                my $request = $session_data->{action}->{handoff_request};
+                $request->{awaiting_selection} = 1 if $request;
                 return Accounts::Web->save_session_data ($app, $session_row)->then (sub {
                   return $login_result; # need to be continued
                 });
@@ -511,6 +514,10 @@ sub login ($$$) {
       my $endpoint = $session_data->{action}->{endpoint} // '';
       return $app->send_error_json ({reason => 'Bad login flow state'})
           unless $endpoint eq 'oauth' or $endpoint eq 'email';
+
+      my $request = $session_data->{action}->{handoff_request};
+      return $app->send_error_json ({reason => 'Bad login flow state'})
+          if $request and not $request->{awaiting_selection};
 
       my $time = time;
       return ($endpoint eq 'email' ?
@@ -583,6 +590,18 @@ sub login ($$$) {
         return $app->throw_error_json ({reason => 'Bad session'});
       }
 
+      if (defined $app->bare_param ('handoff_client')) {
+        $session_data->{action} = {endpoint => 'email-challenge', email_sha => $email_sha};
+        my $request = Accounts::Web::Handoff->prepare
+            ($app, $session_data, $session_row->get ('sk_context'), 'email')
+            or return $app->throw_error_json ({reason => 'Invalid handoff request'});
+        return Accounts::Web->save_session_data ($app, $session_row, expires => $request->{expires});
+      }
+      if (($session_data->{action} || {})->{handoff_request}) {
+        delete $session_data->{action};
+        return Accounts::Web->save_session_data ($app, $session_row);
+      }
+    })->then (sub {
       ## IP-based rate limit (Count all requests from account_log)
       return $app->db->select ('account_log', {
         action => 'login/email/request',
@@ -720,6 +739,13 @@ sub login ($$$) {
         return $app->throw_error_json ({reason => 'Bad session'});
       }
 
+      my $pending = $session_data->{action} || {};
+      my $handoff = $pending->{handoff_request};
+      if ($handoff && (($pending->{endpoint} // '') ne 'email-challenge' ||
+                       ($pending->{email_sha} // '') ne $email_sha)) {
+        return $app->throw_error_json ({reason => 'Bad login flow state'});
+      }
+
       return $app->db->select ('login_token', {
         email_sha => $email_sha,
         status => 1, # active
@@ -768,6 +794,7 @@ sub login ($$$) {
             };
             $session_data->{action} = {
               endpoint => 'email',
+              ($handoff ? (handoff_request => $handoff) : ()),
               operation => 'login',
             };
 
@@ -776,9 +803,11 @@ sub login ($$$) {
               if (defined $login_result->{multiple_accounts_found}) {
                 $log_data->{result} = 'success';
                 $log_data->{multiple_accounts} = 1;
+                $handoff->{awaiting_selection} = 1 if $handoff;
                 return Accounts::Web->save_session_data ($app, $session_row)->then (sub {
                   return {status => 200, json => {
                     needs_account_selection => 1,
+                    ($handoff ? (has_handoff => 1) : ()),
                     accounts => $login_result->{accounts},
                   }};
                 });

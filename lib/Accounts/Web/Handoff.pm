@@ -22,13 +22,12 @@ sub client {
   return unless length ($c->{source_context} // '');
   return unless length ($c->{target_context} // '') and
                 $c->{target_context} ne $c->{source_context};
-  return unless ($c->{terms_version} // '') =~ /\A[0-9]+\z/;
   return unless length ($c->{source_context}) <= 31 and length ($c->{target_context}) <= 31;
   return unless ref $c->{providers} eq 'ARRAY' and @{$c->{providers}};
   return $c;
 }
 
-# Called only while starting a fresh, unauthenticated OAuth login.
+# Called only while starting a fresh, unauthenticated login.
 sub prepare {
   my ($class, $app, $session_data, $sk_context, $provider) = @_;
   my $id = $app->bare_param ('handoff_client');
@@ -36,12 +35,12 @@ sub prepare {
   my $c = $class->client ($app, $id);
   my $challenge = $app->bare_param ('handoff_challenge') // '';
   my $state = $app->bare_param ('handoff_state') // '';
-  die "Invalid handoff request\n" unless $c
+  return unless $c
       and $c->{source_context} eq $sk_context
       and $challenge =~ /\A[A-Za-z0-9_-]{43}\z/
       and $state =~ /\A[A-Za-z0-9_-]{32,128}\z/
       and grep { $_ eq $provider } @{$c->{providers} || []};
-  $session_data->{action}->{handoff_request} = {
+  return $session_data->{action}->{handoff_request} = {
     client => $id, challenge => $challenge, state => $state,
     redirect_uri => $c->{redirect_uri}, expires => time + 600,
   };
@@ -51,34 +50,31 @@ sub verified {
   my ($class, $data) = @_;
   my $action = $data->{action} || {};
   return unless ($action->{operation} // '') eq 'login'
-      and ($action->{endpoint} // '') eq 'oauth';
+      and defined $data->{account_id};
   my $request = $action->{handoff_request} or return;
+  delete $request->{awaiting_selection};
   $data->{handoff_request} = $request;
   $request->{verified_account_id} = $data->{account_id};
   $request->{authentication} = {
-    method => 'oauth', provider => $action->{server},
+    method => $action->{endpoint}, provider => $action->{server} // $action->{endpoint},
     login_time => $data->{login_time},
   };
   return $request;
 }
 
 sub invalid {
-  die "Invalid handoff\n";
+  $_[1]->throw_error_json ({reason => 'Invalid or expired handoff'});
 }
 
 sub account {
-  my ($class, $tr, $id, $c, %args) = @_;
-  $class->invalid unless defined $id and "$id" =~ /\A[1-9][0-9]*\z/;
+  my ($class, $app, $tr, $id) = @_;
+  $class->invalid ($app) unless defined $id and "$id" =~ /\A[1-9][0-9]*\z/;
   return $tr->select ('account', {
     account_id => Dongry::Type->serialize ('text', $id),
     user_status => 1, admin_status => 1,
-  }, fields => ['terms_version'], source_name => 'master', lock => 'update')->then (sub {
+  }, fields => ['account_id'], source_name => 'master', lock => 'update')->then (sub {
     my $account = $_[0]->first;
-    $class->invalid unless $account;
-    if ($account->{terms_version} < $c->{terms_version}) {
-      die "Handoff agreement required\n" if $args{issuing};
-      $class->invalid;
-    }
+    $class->invalid ($app) unless $account;
   });
 }
 
@@ -96,33 +92,28 @@ sub main {
     my $result = $_[0];
     return $tr->commit->then (sub { $app->send_json ($result) });
   })->catch (sub {
-    # Never return DB errors, source session keys, or proof material.
-    my $agreement = "$_[0]" eq "Handoff agreement required\n";
-    warn "Handoff operation failed\n" unless $agreement or "$_[0]" eq "Invalid handoff\n";
-    return (defined $tr ? $tr->rollback : Promise->resolve)->then (sub {
-      return $app->send_error_json ({reason => 'Handoff agreement required', needs_agreement => 1}) if $agreement;
-      return $app->send_error_json ({reason => 'Invalid or expired handoff'});
-    });
+    my $error = $_[0];
+    return Promise->reject ($error) unless $tr;
+    return $tr->rollback->then (sub { die $error });
   });
 }
 
 sub issue {
   my ($class, $app, $tr) = @_;
   my $raw = $app->bare_param ('client_info');
-  $class->invalid unless defined $raw and length $raw <= 1024;
+  $class->invalid ($app) unless defined $raw and length $raw <= 1024;
   my $info = eval { json_bytes2perl $raw };
-  $class->invalid unless ref $info eq 'HASH';
+  $class->invalid ($app) unless ref $info eq 'HASH';
   # resume_session uses SELECT ... FOR UPDATE on this transaction.  Keep
   # that lock until both the consumed request and new grant are committed.
   return Accounts::Web->resume_session ($app, $tr)->then (sub {
     my $source = $_[0];
-    $class->invalid unless $source;
+    $class->invalid ($app) unless $source;
     my $data = $source->get ('data');
     my $request = $data->{handoff_request} || {};
     my $c = $class->client ($app, $request->{client});
     my $auth = $request->{authentication};
-    $class->invalid unless $c and ref $auth eq 'HASH'
-        and ($auth->{method} // '') eq 'oauth'
+    $class->invalid ($app) unless $c and ref $auth eq 'HASH'
         and defined $data->{account_id}
         and ($request->{verified_account_id} // '') eq $data->{account_id}
         and $c->{source_context} eq $source->get ('sk_context')
@@ -130,7 +121,7 @@ sub issue {
         and ($request->{expires} // 0) > time
         and ($auth->{login_time} // 0) == ($data->{login_time} // -1)
         and grep { $_ eq ($auth->{provider} // '') } @{$c->{providers} || []};
-    return $class->account ($tr, $data->{account_id}, $c, issuing => 1)->then (sub {
+    return $class->account ($app, $tr, $data->{account_id})->then (sub {
       my $code = encode_base64url random_bytes (32);
       my $now = time;
       my $expires = $now + 60;
@@ -161,7 +152,7 @@ sub redeem {
   my $c = $class->client ($app, $id);
   my $code = $app->bare_param ('code') // '';
   my $verifier = $app->bare_param ('code_verifier') // '';
-  $class->invalid unless $c and $code =~ /\A[A-Za-z0-9_-]{43}\z/
+  $class->invalid ($app) unless $c and $code =~ /\A[A-Za-z0-9_-]{43}\z/
       and $verifier =~ /\A[A-Za-z0-9._~-]{43,128}\z/
       and ($app->bare_param ('sk_context') // '') eq $c->{source_context};
   my $key = 'h1'.sha256_hex ($code).('0' x 34);
@@ -169,15 +160,14 @@ sub redeem {
     sk => $key, sk_context => $Context, expires => {'>', time},
   }, source_name => 'master', lock => 'update')->then (sub {
     my $row = $_[0]->first_as_row;
-    $class->invalid unless $row;
+    $class->invalid ($app) unless $row;
     my $g = $row->get ('data')->{handoff} || {};
-    $class->invalid unless ($g->{client} // '') eq $id
+    $class->invalid ($app) unless ($g->{client} // '') eq $id
         and ref $g->{client_info} eq 'HASH'
         and ($g->{target_context} // '') eq $c->{target_context}
         and ($g->{redirect_uri} // '') eq $c->{redirect_uri}
         and ($g->{challenge} // '') eq encode_base64url (sha256 ($verifier))
         and ref $g->{authentication} eq 'HASH'
-        and ($g->{authentication}->{method} // '') eq 'oauth'
         and grep { $_ eq ($g->{authentication}->{provider} // '') } @{$c->{providers}};
     # Resolve the public session ID through the existing history index.
     # The grant does not retain a copy of the authentication credential.
@@ -186,25 +176,25 @@ sub redeem {
       account_id => $g->{account_id},
     }, fields => ['sk'], source_name => 'master', lock => 'update')->then (sub {
       my $history = $_[0]->first;
-      $class->invalid unless $history;
+      $class->invalid ($app) unless $history;
       return $tr->select ('session', {
         sk => $history->{sk}, sk_context => $c->{source_context}, expires => {'>', time},
       }, source_name => 'master', lock => 'update');
     })->then (sub {
       my $source = $_[0]->first_as_row;
-      $class->invalid unless $source;
+      $class->invalid ($app) unless $source;
       my $d = $source->get ('data');
-      $class->invalid unless ($d->{session_id} // '') eq ($g->{source_session_id} // '')
+      $class->invalid ($app) unless ($d->{session_id} // '') eq ($g->{source_session_id} // '')
           and ($d->{account_id} // '') eq ($g->{account_id} // '')
           and ($d->{login_time} // -1) == ($g->{authentication}->{login_time} // 0);
       my $audit = {
         source_operation => 'session/handoff',
         login_method => $g->{authentication}->{method},
-        service_name => $g->{authentication}->{provider},
+        ($g->{authentication}->{method} eq 'oauth' ? (service_name => $g->{authentication}->{provider}) : ()),
         source_session_id => $g->{source_session_id},
         client_info => $g->{client_info},
       };
-      return $class->account ($tr, $g->{account_id}, $c)->then (sub {
+      return $class->account ($app, $tr, $g->{account_id})->then (sub {
         return Accounts::Web->create_session ($app, $tr,
           sk_context => $c->{target_context}, sk => unpack ('H*', random_bytes (50)),
           data => {account_id => $g->{account_id}, login_time => $g->{authentication}->{login_time},

@@ -83,8 +83,7 @@ for my $contexts (['iphone', 'web-login', 'web'], ['tablet', 'trail-entry', 'tra
         my $info = $_[0]->{json};
         test { is $info->{account_id}, $account_id; ok $info->{tickets}->{trail} } $current->c;
       });
-    })->then (sub {
-      return $current->post (['agree'], {%$login, version => 2});
+
     })->then ($issue)->then (sub {
       my $json = $_[0]->{json};
       $code = $json->{code};
@@ -119,7 +118,7 @@ for my $contexts (['iphone', 'web-login', 'web'], ['tablet', 'trail-entry', 'tra
         [{status => 400}],
       );
     });
-  } n => 23, name => "OAuth callback, agreement and handoff from $source_context to $target_context";
+  } n => 23, name => "OAuth callback and handoff from $source_context to $target_context";
 }
 
 RUN;

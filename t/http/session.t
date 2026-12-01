@@ -74,6 +74,30 @@ Test {
   });
 } n => 4, name => '/session bad session';
 
+Test {
+  my $current = shift;
+  my $ordinary;
+  return $current->post (['session'], {sk_context => 'web'})->then (sub {
+    $ordinary = $_[0]->{json};
+    test {
+      ok $ordinary->{set_sk};
+      is length $ordinary->{sk}, 100;
+      ok $ordinary->{sk_expires} > time + 600;
+    } $current->c;
+    return $current->post (['session'], {sk_context => 'web', sk => $ordinary->{sk}});
+  })->then (sub {
+    my $resumed = $_[0]->{json};
+    test {
+      is $resumed->{sk}, $ordinary->{sk};
+      ok !$resumed->{set_sk};
+    } $current->c;
+    return $current->post (['session'], {sk_context => 'web-login', sk => $ordinary->{sk}});
+  })->then (sub {
+    my $source = $_[0]->{json};
+    test { ok $source->{set_sk}; isnt $source->{sk}, $ordinary->{sk} } $current->c;
+  });
+} n => 7, name => 'Ordinary Web sessions retain their lifetime and can be resumed';
+
 RUN;
 
 =head1 LICENSE

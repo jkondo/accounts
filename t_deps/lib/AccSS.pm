@@ -58,11 +58,11 @@ sub run ($%) {
             handoff_clients => {tablet => {
               source_context => 'trail-entry', target_context => 'trail-session',
               redirect_uri => 'https://login.example.test/account/app/return',
-              providers => ['oauth2server'], terms_version => 2,
+              providers => ['oauth2server', 'email'],
             }, iphone => {
               source_context => 'web-login', target_context => 'web',
               redirect_uri => 'https://login.example.test/account/app/return',
-              providers => ['oauth2server', 'google'], terms_version => 2,
+              providers => ['oauth2server', 'google', 'email'],
             }},
 
             # for t/http/login-email.t
@@ -273,7 +273,7 @@ sub run ($%) {
       handler => 'ServerSet::WebDriverServerHandler',
     },
     _ => {
-      requires => ['app_config', 'wd', 'mysqld'],
+      requires => ['app_config', 'wd'],
       start => sub {
         my ($handler, $self, %args) = @_;
         my $data = {};
@@ -284,13 +284,7 @@ sub run ($%) {
 
         return Promise->all ([
           $args{receive_wd_data},
-          $args{receive_mysqld_data},
         ])->then (sub {
-          my $mysql = $_[0]->[1];
-          if ($mysql->{local_dsn_options}->{accounts}->{dbname} eq 'accounts_test') {
-            $data->{test_db_dsn} = $mysql->{local_dsn}->{accounts};
-          }
-          
           $data->{app_local_url} = $self->local_url ('app');
           $data->{app_client_url} = $self->client_url ('app');
           $data->{app_bearer} = $self->key ('app_bearer');

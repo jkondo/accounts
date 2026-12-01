@@ -106,6 +106,22 @@ Test {
   });
 } n => 2, name => '/login with logined account';
 
+Test {
+  my $t = shift;
+  return $t->post (['session'], {sk_context => 'web-login'})->then (sub {
+    my $params = {sk => $_[0]->{json}->{sk}, sk_context => 'web-login', server => 'oauth2server',
+                  callback_url => 'https://app.example.test/cb', handoff_client => 'iphone',
+                  handoff_state => 's' x 43, handoff_challenge => 'c' x 43};
+    return $t->are_errors ([['login'], $params], [
+      {params => {%$params, handoff_state => ''}, status => 400, reason => 'Invalid handoff request'},
+      {params => {%$params, handoff_challenge => ''}, status => 400, reason => 'Invalid handoff request'},
+    ])->then (sub { return $t->post (['login'], $params) });
+  })->then (sub {
+    my $json = $_[0]->{json};
+    test { ok $json->{authorization_url}; ok $json->{callback_state} } $t->c;
+  });
+} n => 3, name => 'Handoff login parameters';
+
 RUN;
 
 =head1 LICENSE

@@ -1,37 +1,42 @@
-# OAuthログインをアプリに引き継ぐ
+# 認証したアカウントをアプリに引き継ぐ
 
-システムの認証画面で確認したアカウントに対し、アプリのWebViewで使う通常セッションを発行する。すべてのAPIはサーバー間のBearer認証を必要とする。
+システムの認証画面で本人確認とアカウント選択を済ませ、選んだアカウントでアプリのWebView用に通常セッションを作る。Accountsへのリクエストにはサーバー間のBearer認証を使う。
 
-## 設定とセッションの役割
-
-`handoff_clients` に、クライアントごとの固定のHTTPS復帰先、OAuthプロバイダー、規約バージョン、セッションの用途を登録する。
+## クライアントの設定
 
 ```json
 {"handoff_clients":{"mobile":{
   "source_context":"web-login",
   "target_context":"web",
   "redirect_uri":"https://app.example.test/account/app/return",
-  "terms_version":2,
-  "providers":["google"]
+  "providers":["google","email"]
 }}}
 ```
 
-context名は呼び出し側が決める。Accountsは指定されたcontextとセッションの対応を検証する。通常用と認証用のCookieの選択、Cookieの送信先、認証途中に利用者へ提供する操作はクライアント側Webサーバーが管理する。
+呼び出し側は、認証専用と通常のセッションを別々のCookieで管理し、認証中に表示する画面を選ぶ。Accountsは指定されたcontextとセッションの対応を検証する。
 
-## リクエスト
+## 認証と交換
 
-1. `/session` で設定したsource contextの新しいセッションを取得する。既存の `/login` に `handoff_client`、`handoff_state`（32〜128文字）、`handoff_challenge`（S256、43文字）を渡す。引き継ぎ付きOAuthの開始時に元セッションの残り時間を最大10分に制限する。ログイン応答の `callback_state` はOAuthのstateで、ブラウザから共通のコールバックへ戻った際に認証用Cookieを選ぶために使える。コールバックのstateは従来どおりAccountsが照合する。
-2. OAuthのコールバックと必要なアカウント選択が完了すると、認証方式・サービスと認証時刻が保留情報に結び付く。アプリ側の復帰照合に使う `handoff_state` はOAuthのstateとは別に保持する。
-3. `/session/handoff/issue` に元の `sk`、`sk_context`、`client_info` をPOSTする。`client_info` はアプリの分類用のJSONオブジェクト（最大1024バイト）。例は `{"application":"mobile","platform":"ios"}`。サーバー側で分類情報だけを組み立て、Cookie・コード・認証情報を含めない。OAuth済みで規約同意だけが不足する場合は400と `needs_agreement` が返る。利用者の同意を受けてから `/agree` を呼び、発行を再試行する。
-4. 発行が成功すると `code`、`state`、`redirect_uri` が返る。保留情報を行ロック下で一度だけ消費し、認証用セッションから今回のOAuthプロバイダーの一時情報を取り除く。交換用のレコードには元セッションの公開識別子を記録し、元のキーと復帰用stateは複製しない。コードはハッシュ化して保存し、有効期間は60秒以内、かつ元セッションの期限までとする。
-5. 復帰を受けたアプリはstateを照合する。サーバーが `/session/handoff/redeem` に `client_id`、`code`、`code_verifier`、元の `sk_context` をPOSTする。S256の照合は必須。Accountsは既存のセッション履歴から公開識別子で元セッションを引き、元セッション・アカウント・規約を再確認し、通常セッション作成、履歴記録、コード削除を一つのトランザクションで確定する。応答の `sk`、`sk_expires` を使ってクライアント側Webサーバーがアプリ用Cookieを設定する。
+1. アプリはログインのたびに新しいstateとPKCE verifierを生成する。ログイン側のWebサーバーは `/session` でsource contextの新しいセッションを作る。開始時に `handoff_client`、`handoff_state`（32〜128文字）、`handoff_challenge`（S256、43文字）を渡すと、このセッションの残り時間は最大10分になる。
+2. OAuthなら開始先は `/login`。従来どおり `/cb` でOAuthのstateを照合する。開始応答の `callback_state` はブラウザのCookie選択に使える。メールなら開始先は `/login/email/request`。既存の手順でコードを届け、同じセッションで同じアドレスとコードを `/login/email/verify` に渡す。
+3. 候補が複数ならログイン画面に候補を表示し、同じセッションで `/login/continue` に選んだ `selected_account_id` を送る。1件ならそのまま進む。本人とアカウントが確定してから発行できる。
+4. `/session/handoff/issue` に元の `sk`、`sk_context`、`client_info`（例 `{"platform":"ios"}`、最大1024バイトのJSONオブジェクト）をPOSTする。応答の `redirect_uri`、`code`、`state` でアプリに戻す。保留情報を一度だけ消費し、今回の認証方式の一時情報を取り除く。コードの保存にはハッシュを使い、有効期限は発行から60秒または元セッションの期限の早い方とする。
+5. アプリはHTTPS復帰先とstateを照合する。Webサーバーは `/session/handoff/redeem` に `client_id`、`code`、`code_verifier`、元の `sk_context` をPOSTする。AccountsはS256、元セッション、アカウントの有効性を確認し、通常セッション作成・履歴記録・コード消費を一括で確定する。Webサーバーは返された `sk` と `sk_expires` でアプリ用Cookieを設定する。
+6. 通常セッションでアプリが `/info` の `terms_version` を確認する。必要ならアプリの同意画面を表示し、利用者の同意後に既存の `/agree` で記録する。
 
-監査履歴の `data` に `source_operation`、`login_method`、`service_name`、元の公開識別子 `source_session_id`、`client_info` を記録する。セッションキー・コード・verifierはこの情報に含めない。交換済みの通常セッションは独立して失効する。交換応答を受信できず結果が不明な場合は、新しくログインを開始する。
+交換先の履歴には元セッションの公開識別子 `source_session_id`、`login_method`、OAuthの場合の `service_name`、呼び出し元が組み立てた `client_info` を記録する。キーやコードはこの履歴に含めない。
 
-## テスト
+## 中断したときの復帰
 
-`./prove t/http/session-handoff*.t` で両方のテストを実行する。通常の `make test-http` にも含まれる。
+| アプリから見える状態 | 次の操作 |
+| --- | --- |
+| 発行後に応答が届かず、HTTPS復帰先に到達しない | 認証画面を閉じてアプリのログインに戻る。次回は新しい認証専用セッション・state・verifierで始める。 |
+| 交換要求を送った後で通信が切れた | Cookieを受け取り保存できた場合は、既存セッションで本人を確認する。保存前なら新しくログインする。元のコードを再送しない。 |
+| コードが期限切れになった | 試行を終了し、新しいログインからコードを取得する。 |
+| 認証画面を閉じた、またはアプリを終了した | 進行中のstateとverifierを破棄する。再起動後は保存済みの通常セッションを確認し、必要ならログインする。 |
 
-- `session-handoff.t` は既存のテスト用OAuthプロバイダーを使い、本人確認から規約同意、交換、通常セッションでの本人・履歴取得までを通す。
-- `session-handoff-storage.t` はテストサーバーの隔離MariaDB上にケースごとに専用のアカウントを用意し、競合、ロールバックと再試行、失効、用途分離、保存項目を検証する。各ケースは既存のPerlテストと同じ形式で結果を報告する。
-- `make test-browser` に含まれる `browser-session-handoff.t` はChromeでテスト用OAuthフォームを操作し、許可した場合の交換と、フォームを離れた場合に発行されないことを確認する。
+入力や期限の問題には400を返す。DB接続など内部の問題は通常のリクエストエラー処理で記録する。
+
+## 検証
+
+各エンドポイントのテストは `t/http/` にある。`handoff-login-methods.t` はOAuth・メールの各1件・複数件の候補で選んだ本人を確認し、通常セッションで規約同意を記録する。`handoff-recovery.t` は応答喪失、期限切れ、中断のあとに新しいログインで同じ本人に戻ることを確認する。セッション、リンク、失効、履歴はHTTP APIを通して検証する。ChromeでのOAuth操作は `t/browser/browser-session-handoff.t` で確認できる。

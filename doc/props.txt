@@ -37,6 +37,6 @@ An account has following properties:
     The value can be incremented by </agree> end point with the
     |version| parameter.
 
-Session properties for OAuth handoff are described in |doc/app-handoff.md|,
-including the login-only context and the source_session_id and client_info
+Session properties for session handoff are described in |doc/app-handoff.md|,
+including the configured source and target contexts and the source_session_id and client_info
 fields in session history.
