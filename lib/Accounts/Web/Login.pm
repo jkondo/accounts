@@ -96,7 +96,7 @@ sub login ($$$) {
           $session_data->{account_id} = $account_id;
           $session_data->{login_time} = 0+($app->bare_param ('login_time') || time);
           $session_data->{no_email} = 1;
-          return $session_row->update ({data => $session_data}, source_name => 'master');
+          return Accounts::Web->save_session_data ($app, $session_row);
         })->then (sub {
           my $data = {
             source_operation => 'create',
@@ -201,7 +201,7 @@ sub login ($$$) {
         $cb = $url;
       }
       
-      delete $session_data->{handoff_request} if $path->[0] eq 'login' and not defined $app->bare_param ('handoff_client');
+      delete $session_data->{handoff_request} if $path->[0] eq 'login';
       my $state = id 50;
       my $scope = join $server->{scope_separator} // ' ', grep { defined }
           ## Both /login and /link uses |login_scope|.
@@ -265,9 +265,11 @@ sub login ($$$) {
         $ok->($auth_url);
       }) : Promise->reject ($app->send_error_json ({reason => 'Not a loginable |server|'})))->then (sub {
         my $auth_url = $_[0];
-        return $session_row->update ({data => $session_data}, source_name => 'master')->then (sub {
+        my $request = $session_data->{action}->{handoff_request};
+        return Accounts::Web->save_session_data ($app, $session_row,
+            expires => $request ? $request->{expires} : undef)->then (sub {
           return $app->send_json ({authorization_url => $auth_url,
-              ($session_data->{handoff_request} ? (callback_state => $state) : ())});
+              ($request ? (callback_state => $state) : ())});
         });
       })->then (sub {
         return $class->delete_old_sessions ($app);
@@ -440,7 +442,7 @@ sub login ($$$) {
             return $class->login_account ($app, $server, $session_data, $time)->then (sub {
               my $login_result = $_[0];
               if (defined $login_result->{multiple_accounts_found}) {
-                return $session_row->update ({data => $session_data}, source_name => 'master')->then (sub {
+                return Accounts::Web->save_session_data ($app, $session_row)->then (sub {
                   return $login_result; # need to be continued
                 });
               }
@@ -460,7 +462,7 @@ sub login ($$$) {
             my $app_data = $session_data->{action}->{app_data};
             return $app->send_json ({
               needs_account_selection => 1,
-              ($session_data->{handoff_request} ? (has_handoff => 1) : ()),
+              ($session_data->{action}->{handoff_request} ? (has_handoff => 1) : ()),
               accounts => $result->{accounts},
             });
           } else {
@@ -774,7 +776,7 @@ sub login ($$$) {
               if (defined $login_result->{multiple_accounts_found}) {
                 $log_data->{result} = 'success';
                 $log_data->{multiple_accounts} = 1;
-                return $session_row->update ({data => $session_data}, source_name => 'master')->then (sub {
+                return Accounts::Web->save_session_data ($app, $session_row)->then (sub {
                   return {status => 200, json => {
                     needs_account_selection => 1,
                     accounts => $login_result->{accounts},
@@ -872,7 +874,7 @@ sub login ($$$) {
             addr => $addr,
             id => $email_id,
           };
-          return $session_row->update ({data => $session_data}, source_name => 'master');
+          return Accounts::Web->save_session_data ($app, $session_row);
         }
       })->then (sub {
         return $app->send_json ($json);
@@ -1956,19 +1958,15 @@ sub finalize_login_session ($$$) {
     }
   }
 
-  $session_data->{handoff_audit} = $log_extra if $session_data->{handoff_login};
-  Accounts::Web::Handoff->verified ($session_data);
-  if ($session_data->{handoff_request}) {
+  delete $session_data->{handoff_request} if ($session_data->{action}->{operation} // '') eq 'login';
+  if (Accounts::Web::Handoff->verified ($session_data)) {
+    $session_data->{handoff_audit} = $log_extra;
     $json->{has_handoff} = 1;
     $json->{account_id} = $session_data->{account_id};
   }
   delete $session_data->{action};
-  return $class->write_session_log ($app, $session_row, $time,
-      force => 1, extra_data => $log_extra)->then (sub {
-    return $session_row->update ({data => $session_data}, source_name => 'master')->then (sub {
-      return $json;
-    });
-  });
+  return Accounts::Web->save_session_data ($app, $session_row,
+      login_log => $log_extra, time => $time)->then (sub { return $json });
 } # finalize_login_session
 
 ## An account link object:

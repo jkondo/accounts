@@ -55,7 +55,11 @@ sub run ($%) {
             %$config,
 
             # Used by the session-handoff tests, including shared test servers.
-            handoff_clients => {iphone => {
+            handoff_clients => {tablet => {
+              source_context => 'trail-entry', target_context => 'trail-session',
+              redirect_uri => 'https://login.example.test/account/app/return',
+              providers => ['oauth2server'], terms_version => 2,
+            }, iphone => {
               source_context => 'web-login', target_context => 'web',
               redirect_uri => 'https://login.example.test/account/app/return',
               providers => ['oauth2server', 'google'], terms_version => 2,

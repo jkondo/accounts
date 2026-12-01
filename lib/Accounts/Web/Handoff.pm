@@ -19,31 +19,13 @@ sub client {
   my $c = $clients->{$id // ''};
   return unless ref $c eq 'HASH';
   return unless ($c->{redirect_uri} // '') =~ m{\Ahttps://[a-z0-9.-]+/[A-Za-z0-9/_-]+\z};
-  return unless ($c->{source_context} // '') eq 'web-login';
+  return unless length ($c->{source_context} // '');
   return unless length ($c->{target_context} // '') and
-                $c->{target_context} ne 'web-login' and
-                $c->{target_context} ne $Context;
+                $c->{target_context} ne $c->{source_context};
   return unless ($c->{terms_version} // '') =~ /\A[0-9]+\z/;
   return unless length ($c->{source_context}) <= 31 and length ($c->{target_context}) <= 31;
   return unless ref $c->{providers} eq 'ARRAY' and @{$c->{providers}};
   return $c;
-}
-
-# Reserve the login context only when a handoff client is configured.
-sub login_context_enabled {
-  my ($class, $app) = @_;
-  my $clients = $app->config->get ('handoff_clients') || {};
-  return scalar grep { $class->client ($app, $_) } keys %$clients;
-}
-
-sub allows_login_operation {
-  my ($class, $app, $path) = @_;
-  my $op = join '/', @$path;
-  return defined $app->bare_param ('handoff_client') if $op eq 'login';
-  return {
-    session => 1, cb => 1, 'login/continue' => 1, agree => 1,
-    'session/handoff/issue' => 1, 'session/handoff/redeem' => 1,
-  }->{$op};
 }
 
 # Called only while starting a fresh, unauthenticated OAuth login.
@@ -54,12 +36,12 @@ sub prepare {
   my $c = $class->client ($app, $id);
   my $challenge = $app->bare_param ('handoff_challenge') // '';
   my $state = $app->bare_param ('handoff_state') // '';
-  die "Invalid handoff request\n" unless $c and $session_data->{handoff_login}
+  die "Invalid handoff request\n" unless $c
       and $c->{source_context} eq $sk_context
       and $challenge =~ /\A[A-Za-z0-9_-]{43}\z/
       and $state =~ /\A[A-Za-z0-9_-]{32,128}\z/
       and grep { $_ eq $provider } @{$c->{providers} || []};
-  $session_data->{handoff_request} = {
+  $session_data->{action}->{handoff_request} = {
     client => $id, challenge => $challenge, state => $state,
     redirect_uri => $c->{redirect_uri}, expires => time + 600,
   };
@@ -67,14 +49,17 @@ sub prepare {
 
 sub verified {
   my ($class, $data) = @_;
-  return unless $data->{handoff_request};
   my $action = $data->{action} || {};
   return unless ($action->{operation} // '') eq 'login'
       and ($action->{endpoint} // '') eq 'oauth';
-  $data->{handoff_request}->{authentication} = {
+  my $request = $action->{handoff_request} or return;
+  $data->{handoff_request} = $request;
+  $request->{verified_account_id} = $data->{account_id};
+  $request->{authentication} = {
     method => 'oauth', provider => $action->{server},
     login_time => $data->{login_time},
   };
+  return $request;
 }
 
 sub invalid {
@@ -136,8 +121,10 @@ sub issue {
     my $request = $data->{handoff_request} || {};
     my $c = $class->client ($app, $request->{client});
     my $auth = $request->{authentication};
-    $class->invalid unless $c and $data->{handoff_login} and ref $auth eq 'HASH'
+    $class->invalid unless $c and ref $auth eq 'HASH'
         and ($auth->{method} // '') eq 'oauth'
+        and defined $data->{account_id}
+        and ($request->{verified_account_id} // '') eq $data->{account_id}
         and $c->{source_context} eq $source->get ('sk_context')
         and $c->{redirect_uri} eq ($request->{redirect_uri} // '')
         and ($request->{expires} // 0) > time
@@ -153,9 +140,8 @@ sub issue {
         source_session_id => $data->{session_id}, account_id => $data->{account_id},
         target_context => $c->{target_context}, client_info => $info,
       };
-      # Retain only the fields used for revocation and session history.
-      $data = {map { exists $data->{$_} ? ($_ => $data->{$_}) : () }
-                   qw(handoff_login session_id account_id login_time no_email handoff_audit)};
+      delete $data->{handoff_request};
+      delete $data->{$auth->{provider}};
       return $tr->update ('session', {data => Dongry::Type->serialize ('json', $data)}, where => {sk => $source->get ('sk')}, source_name => 'master')->then (sub {
         return $tr->insert ('session', [{
           sk => 'h1'.sha256_hex ($code).('0' x 34), sk_context => $Context,
@@ -208,8 +194,7 @@ sub redeem {
       my $source = $_[0]->first_as_row;
       $class->invalid unless $source;
       my $d = $source->get ('data');
-      $class->invalid unless $d->{handoff_login}
-          and ($d->{session_id} // '') eq ($g->{source_session_id} // '')
+      $class->invalid unless ($d->{session_id} // '') eq ($g->{source_session_id} // '')
           and ($d->{account_id} // '') eq ($g->{account_id} // '')
           and ($d->{login_time} // -1) == ($g->{authentication}->{login_time} // 0);
       my $audit = {

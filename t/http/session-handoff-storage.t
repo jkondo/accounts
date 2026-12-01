@@ -27,10 +27,10 @@ sub with_login ($$) {
     $f->{sk} = sha256_hex ($f->{session_id}) . ('0' x 36);
     my $now = int time;
     $f->{data} = {
-      handoff_login => 1, account_id => $f->{account_id}, session_id => $f->{session_id},
+      account_id => $f->{account_id}, session_id => $f->{session_id},
       login_time => $now, google => {transient => 'fixture'},
       handoff_request => {
-        client => 'iphone', state => 's' x 43,
+        client => 'iphone', state => 's' x 43, verified_account_id => $f->{account_id},
         challenge => encode_base64url (sha256 $f->{verifier}),
         redirect_uri => $Redirect, expires => $now + 600,
         authentication => {method => 'oauth', provider => 'google', login_time => $now},
@@ -160,16 +160,55 @@ Test {
 } n => 13, name => 'Exchange records, independent session and audit history';
 
 # Two independent HTTP clients share the same fixture, not a connection pool.
-sub concurrent_requests ($$$) {
-  my ($current, $path, $params) = @_;
+sub concurrent_requests ($$$;$$) {
+  my ($current, $path, $params, $other_path, $other_params) = @_;
   my $servers = $current->{servers_data};
   my $peer = Web::Transport::BasicClient->new_from_url ($servers->{app_client_url}, {
     proxy_manager => ServerSet::ReverseProxyProxyManager->new_from_envs ($servers->{local_envs}),
   });
-  return Promise->all ([map {
-    $_->request (method => 'POST', path => $path, params => $params, bearer => $servers->{app_bearer});
-  } $current->client, $peer])->finally (sub { return $peer->close });
+  return Promise->all ([
+    $current->client->request (method => 'POST', path => $path, params => $params, bearer => $servers->{app_bearer}),
+    $peer->request (method => 'POST', path => $other_path // $path, params => $other_params // $params, bearer => $servers->{app_bearer}),
+  ])->finally (sub { return $peer->close });
 }
+
+Test {
+  my $current = shift;
+  return with_login ($current, sub {
+    my $f = shift;
+    my $source = {sk_context => 'web-login', sk => $f->{sk}};
+    my $code;
+    return concurrent_requests ($current, $Issue, issue_params ($f),
+        [qw(ticket add)], {%$source, ticket => 'mountain'})->then (sub {
+      my ($issued, $added) = @{$_[0]};
+      test { is $issued->status, 200; is $added->status, 200 } $current->c;
+      $code = (json_bytes2perl $issued->body_bytes)->{code};
+      return $current->post (['info'], {%$source, with_tickets => 1});
+    })->then (sub {
+      my $info = $_[0]->{json};
+      test { ok $info->{tickets}->{mountain} } $current->c;
+      return rejected ($current, $Issue, issue_params ($f));
+    })->then (sub { return $current->post ($Redeem, redeem_params ($f, $code)) });
+  });
+} n => 4, name => 'Adding a ticket during issuance preserves the ticket and consumes the request once';
+
+Test {
+  my $current = shift;
+  return with_login ($current, sub {
+    my $f = shift;
+    return concurrent_requests ($current, $Issue, issue_params ($f), [qw(session delete)],
+        {session_id => $f->{session_id}, session_sk_context => 'web-login'})->then (sub {
+      my ($issued, $deleted) = @{$_[0]};
+      test { is $deleted->status, 200; ok $issued->status == 200 || $issued->status == 400 } $current->c;
+      return unless $issued->status == 200;
+      my $code = (json_bytes2perl $issued->body_bytes)->{code};
+      return $current->client->request (method => 'POST', path => $Redeem,
+          params => redeem_params ($f, $code), bearer => $current->{servers_data}->{app_bearer})->then (sub {
+        die 'Grant survived revocation' unless $_[0]->status == 400;
+      });
+    })->then (sub { return rejected ($current, $Issue, issue_params ($f)) });
+  });
+} n => 3, name => 'Revocation during issuance invalidates the source and any issued grant';
 
 Test {
   my $current = shift;
@@ -262,12 +301,9 @@ Test {
   return with_login ($current, sub {
     my $f = shift;
     my $auth = {sk_context => 'web-login', sk => $f->{sk}};
-    return (promised_for {
-      return rejected ($current, $_[0], $auth);
-    } [['info'], ['token'], [qw(session get)], [qw(session delete)], ['link'],
-       ['create'], [qw(login email request)]])->then (sub {
-      return rejected ($current, ['agree'], {%$auth, version => 2, downgrade => 1});
-    })->then (sub {
+    return $current->post (['info'], $auth)->then (sub {
+      my $info = $_[0]->{json};
+      test { is $info->{account_id}, $f->{account_id} } $current->c;
       return $current->post (['info'], {sk_context => 'web', sk => $f->{sk}});
     })->then (sub {
       my $info = $_[0]->{json};
@@ -284,13 +320,13 @@ Test {
         my $items = $_[0]->{json}->{items};
         test { is_deeply $items, [], 'grant has no session history access' } $current->c;
       });
-    })->then (sub {
-      return rejected ($current, ['agree'], {%$auth, version => 2});
     });
   });
-} n => 12, name => 'Authentication and grant records cannot serve ordinary requests';
+} n => 4, name => 'Source sessions use ordinary operations and grant records are not sessions';
 
 for my $case (
+  ['different verified account', sub { $_[0]->{verified_account_id} = '0' }],
+  ['changed authentication time', sub { $_[0]->{authentication}->{login_time}-- }],
   ['unverified login', sub { delete $_[0]->{authentication} }],
   ['expired request', sub { $_[0]->{expires} = 0 }],
   ['different return URL', sub { $_[0]->{redirect_uri} = 'https://other.example.test/return' }],
@@ -312,13 +348,38 @@ Test {
   my $current = shift;
   return with_login ($current, sub {
     my $f = shift;
-    return $f->{db}->update ('account', {terms_version => 1}, where => {account_id => $f->{account_id}})->then (sub {
+    return $current->post (['agree'], {sk_context => 'web-login', sk => $f->{sk}, version => 1, downgrade => 1})->then (sub {
       return $current->are_errors ([$Issue, issue_params ($f)], [
         {status => 400, reason => 'Handoff agreement required'},
       ]);
     });
   });
 } n => 1, name => 'Issue requires current terms';
+
+for my $change (
+  ['source deletion', sub {
+    my ($current, $f) = @_;
+    return $current->post ([qw(session delete)], {session_id => $f->{session_id}, session_sk_context => 'web-login'});
+  }],
+  ['source expiration', sub {
+    my ($current, $f) = @_;
+    return $f->{db}->update ('session', {expires => 0}, where => {sk => $f->{sk}});
+  }],
+  ['account deactivation', sub {
+    my ($current, $f) = @_;
+    return $current->post ([qw(account admin_status)], {account_id => $f->{account_id}, admin_status => 2});
+  }],
+) {
+  Test {
+    my $current = shift;
+    return with_login ($current, sub {
+      my $f = shift;
+      return $change->[1]->($current, $f)->then (sub {
+        return rejected ($current, $Issue, issue_params ($f));
+      });
+    });
+  } n => 1, name => 'Issuance refuses ' . $change->[0];
+}
 
 for my $case (
   ['expired code', sub {
@@ -330,12 +391,12 @@ for my $case (
     return $f->{db}->update ('session', {expires => 0}, where => {sk => $f->{sk}});
   }],
   ['account disabled', sub {
-    my $f = shift;
-    return $f->{db}->update ('account', {admin_status => 0}, where => {account_id => $f->{account_id}});
+    my ($f, $code, $current) = @_;
+    return $current->post ([qw(account admin_status)], {account_id => $f->{account_id}, admin_status => 2});
   }],
   ['agreement withdrawn', sub {
-    my $f = shift;
-    return $f->{db}->update ('account', {terms_version => 1}, where => {account_id => $f->{account_id}});
+    my ($f, $code, $current) = @_;
+    return $current->post (['agree'], {sk_context => 'web-login', sk => $f->{sk}, version => 1, downgrade => 1});
   }],
   ['source identity changed', sub {
     my $f = shift;
@@ -360,7 +421,7 @@ for my $case (
       my $f = shift;
       return issue_code ($current, $f)->then (sub {
         my $code = shift;
-        return $case->[1]->($f, $code)->then (sub {
+        return $case->[1]->($f, $code, $current)->then (sub {
           return rejected ($current, $Redeem, redeem_params ($f, $code));
         });
       });

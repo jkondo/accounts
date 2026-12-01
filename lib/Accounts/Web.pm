@@ -199,13 +199,6 @@ sub main ($$) {
       ($app->http->get_request_header ('x-timing'));
   $app->db->connect ('master'); # preconnect
 
-  my $login_context = ($app->bare_param ('sk_context') // '') eq 'web-login' &&
-                      Accounts::Web::Handoff->login_context_enabled ($app);
-  if ($login_context and not Accounts::Web::Handoff->allows_login_operation ($app, $path)) {
-    $app->requires_api_key;
-    return $app->send_error_json ({reason => 'Operation unavailable in login context'});
-  }
-
   if ({
     login => 1, link => 1, cb => 1, email => 1, keygen => 1, token => 1,
     create => 1,
@@ -253,14 +246,12 @@ sub main ($$) {
       if (defined $session_row) {
         my $session_data = $session_row->get ('data');
         # Sessions before R5.10.3 have no session_id.
-        if (defined $session_data->{session_id} and
-            !!$session_data->{handoff_login} == !!$login_context) {
+        if (defined $session_data->{session_id}) {
           return [$session_row, 0];
         }
       }
 
-      return $class->create_session ($app, $app->db, sk_context => $sk_context,
-                                     login_only => $login_context)->then (sub {
+      return $class->create_session ($app, $app->db, sk_context => $sk_context)->then (sub {
         $session_row = $_[0];
         return [$session_row, 1];
       });
@@ -442,12 +433,8 @@ sub main ($$) {
           // return $app->throw_error_json
                  ({reason => 'Bad session',
                    error_for_dev => "/ticket/add bad session"});
-      my $session_data = $session_row->get ('data');
-      
-      my $tickets = $app->bare_param_list ('ticket');
-      $session_data->{tickets}->{$_} = 1 for @$tickets;
-      return $session_row->update
-          ({data => $session_data}, source_name => 'master');
+      return $class->save_session_data ($app, $session_row,
+          tickets => $app->bare_param_list ('ticket')->to_a);
     })->then (sub {
       return $app->send_json ({});
     });
@@ -735,13 +722,6 @@ sub main ($$) {
       my $version = 0+($app->bare_param ('version') || 0);
       $version = 255 if $version > 255;
       my $dg = $app->bare_param ('downgrade');
-      if ($login_context) {
-        my $request = $session_row->get ('data')->{handoff_request} || {};
-        my $client = Accounts::Web::Handoff->client ($app, $request->{client});
-        return $app->send_error_json ({reason => 'Invalid handoff agreement'})
-            unless $client and $request->{authentication} and $request->{expires} > time
-                and !$dg and $version == $client->{terms_version};
-      }
       return Promise->all ([
         $app->db->execute ('UPDATE `account` SET `terms_version` = :version WHERE `account_id` = :account_id'.($dg?'':' AND `terms_version` < :version'), {
           account_id => $account_id,
@@ -976,17 +956,53 @@ sub create_session {
   my $age = $MaxSessionTimeout;
   my $ma = $app->config->get ('session_max_age') || 'Infinity';
   $age = $ma if $ma < $age;
-  $age = 600 if $args{login_only} and $age > 600;
-  my $sk = $args{sk} // ($args{login_only} ? unpack ('H*', random_bytes (50)) : id 100);
+  my $sk = $args{sk} // unpack ('H*', random_bytes (50));
   my $now = time;
   return $db->execute ('SELECT UUID_SHORT() AS id', {}, source_name => 'master')->then (sub {
     return $db->insert ('session', [{
       sk => $sk, sk_context => $args{sk_context},
       created => $now, expires => $now + $age,
       data => Dongry::Type->serialize ('json', {%{$args{data} || {}},
-          ($args{login_only} ? (handoff_login => 1) : ()), session_id => ''.$_[0]->first->{id}}),
+          session_id => ''.$_[0]->first->{id}}),
     }], source_name => 'master');
   })->then (sub { return $_[0]->first_as_row });
+}
+
+# Ticket additions can overlap OAuth network calls. Merge them under the same
+# row lock as handoff issuance, and reject superseded authentication writes.
+sub save_session_data {
+  my ($class, $app, $row, %args) = @_;
+  my $tr;
+  return $app->db->transaction->then (sub {
+    $tr = $_[0];
+    return $class->resume_session ($app, $tr);
+  })->then (sub {
+    my $current = $_[0] or die "Session expired\n";
+    my $data = $current->get ('data');
+    if (defined $args{tickets}) {
+      $data->{tickets}->{$_} = 1 for @{$args{tickets}};
+    } else {
+      my $original = json_bytes2perl $row->get_bare ('data');
+      my %auth = %$data;
+      delete $auth{tickets};
+      delete $original->{tickets};
+      die "Session changed\n" unless perl2json_bytes_for_record ($original) eq perl2json_bytes_for_record (\%auth);
+      my $updated = $row->get ('data');
+      $updated->{tickets} = $data->{tickets} if exists $data->{tickets};
+      $data = $updated;
+    }
+    my $set = {data => Dongry::Type->serialize ('json', $data)};
+    $set->{expires} = $args{expires} if defined $args{expires} && $args{expires} < $current->get ('expires');
+    return $tr->update ('session', $set, where => {sk => $row->get ('sk')});
+  })->then (sub {
+    return unless exists $args{login_log};
+    return $class->write_session_log ($app, $row, $args{time},
+        db => $tr, force => 1, extra_data => $args{login_log});
+  })->then (sub { return $tr->commit })->catch (sub {
+    my $error = $_[0];
+    return Promise->reject ($error) unless $tr;
+    return $tr->rollback->then (sub { die $error });
+  });
 }
 
 sub resume_session ($$;$) {
@@ -1002,14 +1018,6 @@ sub resume_session ($$;$) {
 
     my $session_data = $session_row->get ('data');
     return undef if not defined $session_data->{session_id}; # sessions before R5.10.3 does not have |session_id|
-
-    if ($session_data->{handoff_login}) {
-      return undef unless Accounts::Web::Handoff->login_context_enabled ($app)
-          and Accounts::Web::Handoff->allows_login_operation ($app, $app->path_segments);
-    } elsif ($session_row->get ('sk_context') eq 'web-login' and
-             Accounts::Web::Handoff->login_context_enabled ($app)) {
-      return undef;
-    }
 
     my $ma = $app->bare_param ('sk_max_age');
     if ($ma) {
