@@ -111,7 +111,7 @@ sub issue ($$$) {
   my $info = json_bytes2perl $raw;
   $class->invalid ($app) unless ref $info eq 'HASH';
   # resume_session uses SELECT ... FOR UPDATE on this transaction.  Keep
-  # that lock until both the consumed request and new grant are committed.
+  # that lock until the new grant and source session revocation are committed.
   return Accounts::Web->resume_session ($app, $tr)->then (sub {
     my $source = $_[0];
     $class->invalid ($app) unless $source;
@@ -138,15 +138,15 @@ sub issue ($$$) {
         target_context => $c->{target_context}, client_info => $info,
         ($data->{no_email} ? (no_email => 1) : ()),
       };
-      delete $data->{handoff_request};
-      delete $data->{$auth->{provider}};
-      return $tr->update ('session', {data => Dongry::Type->serialize ('json', $data)}, where => {sk => $source->get ('sk')}, source_name => 'master')->then (sub {
-        return $tr->insert ('session', [{
-          sk => 'h1'.sha256_hex ($code).('0' x 34), sk_context => $c->{source_context},
-          created => $now, expires => $expires,
-          data => Dongry::Type->serialize ('json', {handoff => $grant}),
-        }], source_name => 'master');
+      return $tr->insert ('session', [{
+        sk => 'h1'.sha256_hex ($code).('0' x 34), sk_context => $c->{source_context},
+        created => $now, expires => $expires,
+        data => Dongry::Type->serialize ('json', {handoff => $grant}),
+      }], source_name => 'master')->then (sub {
+        return $tr->delete ('session', {sk => $source->get ('sk'), sk_context => $c->{source_context}},
+                            source_name => 'master');
       })->then (sub {
+        die "Could not revoke the source session" unless $_[0]->row_count == 1;
         return {code => $code, state => $request->{state}, redirect_uri => $c->{redirect_uri}};
       });
     });

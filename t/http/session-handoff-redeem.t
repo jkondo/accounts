@@ -18,11 +18,9 @@ for my $condition (qw(valid expired revoked disabled)) {
       if ($condition eq 'expired') {
         return promised_sleep 61;
       } elsif ($condition eq 'revoked') {
-        return $t->post ([qw(session delete)], {%{$f->{source}}, use_sk => 1})->then (sub {
-          return $t->post (['info'], $f->{source});
-        })->then (sub {
+        return $t->post (['info'], $f->{source})->then (sub {
           my $source_info = $_[0]->{json};
-          test { ok !defined $source_info->{account_id}, 'Source session logged out' } $t->c;
+          test { ok !defined $source_info->{account_id}, 'Issuance itself revoked the source session' } $t->c;
         });
       } elsif ($condition eq 'disabled') {
         return $t->post ([qw(account admin_status)], {account_id => $f->{ids}->[0], admin_status => 2});

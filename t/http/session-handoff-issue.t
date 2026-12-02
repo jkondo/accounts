@@ -12,12 +12,7 @@ sub with_login ($$) {
   my ($t, $run) = @_;
   return login_fixture ($t, 'oauth', 1)->then (sub {
     my $f = shift;
-    return authenticate ($t, $f)->then (sub {
-      return $t->post ([qw(session get)], {%{$f->{source}}, use_sk => 1});
-    })->then (sub {
-      $f->{session_id} = $_[0]->{json}->{items}->[0]->{session_id};
-      return $run->($f);
-    });
+    return authenticate ($t, $f)->then (sub { return $run->($f) });
   });
 }
 
@@ -48,23 +43,33 @@ Test {
     return concurrent_requests ($current, $Issue, issue_params ($f),
         [qw(ticket add)], {%$source, ticket => 'mountain'})->then (sub {
       my ($issued, $added) = @{$_[0]};
-      test { is $issued->status, 200; is $added->status, 200 } $current->c;
+      test { is $issued->status, 200; ok $added->status == 200 || $added->status == 400 } $current->c;
       $code = (json_bytes2perl $issued->body_bytes)->{code};
       return $current->post (['info'], {%$source, with_tickets => 1});
     })->then (sub {
       my $info = $_[0]->{json};
-      test { ok $info->{tickets}->{mountain} } $current->c;
+      test { ok !defined $info->{account_id}; ok !$info->{tickets}->{mountain} } $current->c;
       return rejected ($current, $Issue, issue_params ($f));
     })->then (sub { return $current->post ($Redeem, redeem_params ($f, $code)) });
   });
-} n => 4, name => 'Adding a ticket during issuance preserves the ticket and consumes the request once';
+} n => 5, name => 'A concurrent ticket write cannot restore an issued source session';
+
+Test {
+  my $current = shift;
+  return with_login ($current, sub {
+    my $f = shift;
+    return $current->post ([qw(session delete)], {%{$f->{source}}, use_sk => 1})->then (sub {
+      return rejected ($current, $Issue, issue_params ($f));
+    });
+  });
+} n => 1, name => 'Logout before issuance prevents issuing a code';
 
 Test {
   my $current = shift;
   return with_login ($current, sub {
     my $f = shift;
     return concurrent_requests ($current, $Issue, issue_params ($f), [qw(session delete)],
-        {session_id => $f->{session_id}, session_sk_context => 'web-login'})->then (sub {
+        {%{$f->{source}}, use_sk => 1})->then (sub {
       my ($issued, $deleted) = @{$_[0]};
       test { is $deleted->status, 200; ok $issued->status == 200 || $issued->status == 400 } $current->c;
       return unless $issued->status == 200;
@@ -72,10 +77,20 @@ Test {
       return $current->client->request (method => 'POST', path => $Redeem,
           params => redeem_params ($f, $code), bearer => $current->{servers_data}->{app_bearer})->then (sub {
         die 'Issued grant failed after logout' unless $_[0]->status == 200;
+        return $current->client->request (method => 'POST', path => $Redeem,
+            params => redeem_params ($f, $code), bearer => $current->{servers_data}->{app_bearer});
+      })->then (sub {
+        die 'Grant redeemed twice' unless $_[0]->status == 400;
       });
-    })->then (sub { return rejected ($current, $Issue, issue_params ($f)) });
+    })->then (sub {
+      return $current->post (['info'], $f->{source});
+    })->then (sub {
+      my $info = $_[0]->{json};
+      test { ok !defined $info->{account_id} } $current->c;
+      return rejected ($current, $Issue, issue_params ($f));
+    });
   });
-} n => 3, name => 'Logout prevents new issuance and preserves an already issued grant';
+} n => 4, name => 'Logout prevents new issuance and preserves an already issued grant';
 
 Test {
   my $current = shift;

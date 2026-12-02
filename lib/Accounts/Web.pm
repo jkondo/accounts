@@ -977,7 +977,7 @@ sub save_session_data ($$$;%) {
     $tr = $_[0];
     return $class->resume_session ($app, $tr);
   })->then (sub {
-    my $current = $_[0] or die "Session expired\n";
+    my $current = $_[0] // return $app->throw_error_json ({reason => 'Bad session'});
     my $data = $current->get ('data');
     if (defined $args{tickets}) {
       $data->{tickets}->{$_} = 1 for @{$args{tickets}};
