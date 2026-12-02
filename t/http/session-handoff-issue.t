@@ -8,7 +8,7 @@ use HandoffTest qw(login_fixture authenticate issue_code issue_params redeem_par
 my $Issue = [qw(session handoff issue)];
 my $Redeem = [qw(session handoff redeem)];
 
-sub with_login {
+sub with_login ($$) {
   my ($t, $run) = @_;
   return login_fixture ($t, 'oauth', 1)->then (sub {
     my $f = shift;
@@ -71,11 +71,11 @@ Test {
       my $code = (json_bytes2perl $issued->body_bytes)->{code};
       return $current->client->request (method => 'POST', path => $Redeem,
           params => redeem_params ($f, $code), bearer => $current->{servers_data}->{app_bearer})->then (sub {
-        die 'Grant survived revocation' unless $_[0]->status == 400;
+        die 'Issued grant failed after logout' unless $_[0]->status == 200;
       });
     })->then (sub { return rejected ($current, $Issue, issue_params ($f)) });
   });
-} n => 3, name => 'Revocation during issuance invalidates the source and any issued grant';
+} n => 3, name => 'Logout prevents new issuance and preserves an already issued grant';
 
 Test {
   my $current = shift;
@@ -100,7 +100,9 @@ Test {
     my $f = shift;
     my $params = issue_params ($f);
     return $current->are_errors ([$Issue, $params], [
-      {params => {sk_context => 'web-login', sk => $f->{source}->{sk}}, status => 400},
+      (map { my %copy = %$params; delete $copy{$_}; +{params => \%copy, status => 400} }
+           qw(sk sk_context client_info)),
+      (map { +{params => {%$params, sk => $_}, status => 400} } ('', 'nonexistent')),
       (map { +{params => {%$params, client_info => $_}, status => 400} }
            ('', 'null', '[]', '1', '{', perl2json_bytes ({label => 'x' x 1024}))),
     ])->then (sub {
@@ -108,9 +110,13 @@ Test {
     })->then (sub {
       my $params = redeem_params ($f, shift);
       return $current->are_errors ([$Redeem, $params], [
+        (map { my %copy = %$params; delete $copy{$_}; +{params => \%copy, status => 400} }
+             qw(client_id code code_verifier sk_context)),
         (map { +{params => {%$params, %$_}, status => 400} }
              ({code_verifier => 'x' x 43}, {code_verifier => ''}, {client_id => 'other'},
-              {sk_context => 'other'}, {code => 'short'})),
+              {sk_context => 'other'}, {sk_context => ''}, {client_id => ''},
+              {code => 'short'}, {code => 'c' x 44}, {code => 'c' x 8192}, {code => '!' x 43},
+              {code_verifier => 'v' x 42}, {code_verifier => 'v' x 129}, {code_verifier => '!' x 43})),
       ])->then (sub { return $current->post ($Redeem, $params) });
     })->then (sub {
       return rejected ($current, $Issue, issue_params ($f));
@@ -119,3 +125,12 @@ Test {
 } n => 3, name => 'Invalid inputs leave the valid grant usable once';
 
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

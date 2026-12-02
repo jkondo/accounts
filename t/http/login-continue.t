@@ -320,27 +320,14 @@ Test {
         return $current->post("/cb?$query", {}, session => 1);
       });
     })->then(sub {
-      my $result = $_[0];
-      test {
-        is 0+@{$result->{json}->{accounts}}, 2;
-        like $result->{res}->body_bytes, qr{"account_id":"};
-      } $current->c;
-      return $current->post(['login', 'continue'], {
-        selected_account_id => $result->{json}->{accounts}->[0]->{account_id},
-      }, session => 1);
-    })->then (sub {
-      test {
-        ok 0;
-        ok 0;
-        ok 0;
-      } $current->c;
+      die "Expected the callback to reject disabled accounts";
     }, sub {
-        my $result = $_[0];
-        test {
-          is $result->{status}, 400, 'All candidates invalid: Login fails with 400';
-          ok $result->{json}->{reason} eq 'Bad account |user_status|' || $result->{json}->{reason} eq 'Bad account |admin_status|', 'All candidates invalid: Correct error reason';
-          is $result->{json}->{needs_account_selection}, undef, 'All candidates invalid: no selection is requested';
-        } $current->c;
+      my $result = shift;
+      test {
+        is $result->{status}, 400;
+        is $result->{json}->{reason}, 'Account disabled';
+        ok !$result->{json}->{needs_account_selection};
+      } $current->c;
     })->then (sub {
       return $current->post(['info'], {}, session => 1)->then (sub {
         my $result = $_[0];
@@ -350,7 +337,7 @@ Test {
       });
     });
   });
-} n => 6, name => 'Selection Flow: All candidate accounts are invalid';
+} n => 4, name => 'Selection Flow: All candidate accounts are invalid';
 
 RUN;
 

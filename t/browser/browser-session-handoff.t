@@ -4,7 +4,7 @@ use Path::Tiny;
 use lib glob path (__FILE__)->parent->parent->parent->child ('t_deps/lib');
 use Tests;
 use Digest::SHA qw(sha256);
-use MIME::Base64 qw(encode_base64url);
+use Web::Transport::Base64 qw(encode_web_base64url);
 
 for my $approve (0, 1) {
   Test {
@@ -22,7 +22,7 @@ for my $approve (0, 1) {
       return $current->post (['login'], {
         %$login, server => 'oauth2server', callback_url => $callback->stringify,
         handoff_client => 'iphone', handoff_state => $state,
-        handoff_challenge => encode_base64url (sha256 $verifier),
+        handoff_challenge => encode_web_base64url (sha256 $verifier),
       });
     })->then (sub {
       my $json = $_[0]->{json};
@@ -84,3 +84,12 @@ for my $approve (0, 1) {
 }
 
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

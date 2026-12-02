@@ -33,3 +33,12 @@ Test {
   });
 } n => 3, timeout => 660, name => 'Incorrect, expired and newly requested email codes';
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

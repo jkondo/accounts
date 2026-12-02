@@ -951,7 +951,7 @@ sub main ($$) {
 
 # Shared by ordinary login and the one-time native handoff. Callers determine
 # identity; this helper only creates a fresh regular session with the usual TTL.
-sub create_session {
+sub create_session ($$$;%) {
   my ($class, $app, $db, %args) = @_;
   my $age = $MaxSessionTimeout;
   my $ma = $app->config->get ('session_max_age') || 'Infinity';
@@ -970,7 +970,7 @@ sub create_session {
 
 # Ticket additions can overlap OAuth network calls. Merge them under the same
 # row lock as handoff issuance, and reject superseded authentication writes.
-sub save_session_data {
+sub save_session_data ($$$;%) {
   my ($class, $app, $row, %args) = @_;
   my $tr;
   return $app->db->transaction->then (sub {

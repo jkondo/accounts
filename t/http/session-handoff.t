@@ -4,7 +4,7 @@ use Path::Tiny;
 use lib glob path (__FILE__)->parent->parent->parent->child ('t_deps/lib');
 use Tests;
 use Digest::SHA qw(sha256);
-use MIME::Base64 qw(encode_base64url);
+use Web::Transport::Base64 qw(encode_web_base64url);
 
 my $redirect = 'https://login.example.test/account/app/return';
 
@@ -24,7 +24,7 @@ for my $contexts (['iphone', 'web-login', 'web'], ['tablet', 'trail-entry', 'tra
   Test {
     my $current = shift;
     my $state = 'a' x 43;
-    my $verifier = 'b' x 43;
+    my $verifier = 'b' x ($client eq 'iphone' ? 43 : 128);
     my $login = {sk_context => $source_context};
     my ($code, $session, $account_id);
     my $issue = sub {
@@ -47,13 +47,15 @@ for my $contexts (['iphone', 'web-login', 'web'], ['tablet', 'trail-entry', 'tra
       } $current->c;
       my $params = {
         %$login, server => 'oauth2server', callback_url => 'https://app.example.test/cb',
-        handoff_client => $client, handoff_challenge => encode_base64url (sha256 $verifier),
+        handoff_client => $client, handoff_challenge => encode_web_base64url (sha256 $verifier),
         handoff_state => $state,
       };
       return $current->are_errors (
         [['login'], $params],
-        [map { +{params => {%$params, %$_}, status => 400} }
-             {handoff_challenge => 'short'}, {handoff_state => ''}, {handoff_client => 'unknown'}],
+        [(map { my %p = %$params; delete $p{$_}; +{params => \%p, status => 400} }
+              qw(handoff_client handoff_state handoff_challenge)),
+         map { +{params => {%$params, %$_}, status => 400} }
+             {handoff_challenge => 'short'}, {handoff_challenge => ''}, {handoff_state => ''}, {handoff_client => 'unknown'}],
       )->then (sub { return $current->post (['login'], $params) });
     })->then (sub {
       my $url = Web::URL->parse_string ($_[0]->{json}->{authorization_url});
@@ -122,3 +124,12 @@ for my $contexts (['iphone', 'web-login', 'web'], ['tablet', 'trail-entry', 'tra
 }
 
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

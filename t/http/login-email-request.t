@@ -13,7 +13,11 @@ Test {
                   handoff_state => $f->{state}, handoff_challenge => 'c' x 43};
     return $t->are_errors ([[qw(login email request)], $params], [
       {params => {%$params, addr => ''}, status => 400, reason => 'Bad email address'},
-      {params => {%$params, handoff_state => ''}, status => 400, reason => 'Invalid handoff request'},
+      (map { +{params => {%$params, %$_}, status => 400, reason => 'Invalid handoff request'} }
+           {handoff_state => ''}, {handoff_challenge => ''}, {handoff_challenge => 'short'},
+           {handoff_client => 'unknown'}),
+      (map { my %copy = %$params; delete $copy{$_}; +{params => \%copy, status => 400, reason => 'Invalid handoff request'} }
+           qw(handoff_client handoff_state handoff_challenge)),
     ])->then (sub {
       return $t->post ([qw(login email request)], $params);
     })->then (sub {
@@ -24,3 +28,12 @@ Test {
   });
 } n => 4, name => 'Start email handoff and wait for verification';
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

@@ -219,7 +219,7 @@ sub login ($$$) {
       };
       
       my $sk_context = $session_row->get ('sk_context');
-      if (defined $app->bare_param ('handoff_client')) {
+      if (Accounts::Web::Handoff->requested ($app)) {
         return $app->send_error_json ({reason => 'Invalid handoff request'}) if $path->[0] ne 'login';
         Accounts::Web::Handoff->prepare ($app, $session_data, $sk_context, $server->{name})
             or return $app->send_error_json ({reason => 'Invalid handoff request'});
@@ -590,7 +590,7 @@ sub login ($$$) {
         return $app->throw_error_json ({reason => 'Bad session'});
       }
 
-      if (defined $app->bare_param ('handoff_client')) {
+      if (Accounts::Web::Handoff->requested ($app)) {
         $session_data->{action} = {endpoint => 'email-challenge', email_sha => $email_sha};
         my $request = Accounts::Web::Handoff->prepare
             ($app, $session_data, $session_row->get ('sk_context'), 'email')
@@ -1655,36 +1655,33 @@ sub login_account ($$$$;%) {
     linked_id => Dongry::Type->serialize ('text', $link->{id}),
   }, source_name => 'master')->then (sub {
     my $links = $_[0]->all;
-    # XXX filter by account status?
-
-    if (@$links) {
-      if (defined $args{selected_account_id}) {
-        $links = [grep { $_->{account_id} eq $args{selected_account_id} } @$links];
-        return $app->throw_error_json
-            ({reason => 'Selected account did not match linked accounts'})
-            unless @$links == 1;
-
-        #
-      } elsif ($session_data->{action}->{select_account_on_multiple} and
-               @$links > 1) {
-        my @account_ids = map { $_->{account_id} } @$links;
-        return $app->db->select ('account', {
-          account_id => {-in => \@account_ids, user_status => 1, admin_status => 1},
-        }, fields => ['account_id', 'name'], source_name => 'master')->then(sub {
-          my $accounts = $_[0]->all_as_rows;
-          return [{
-            multiple_accounts_found => 1,
-            accounts => [map {
-              {account_id => ''.$_->get ('account_id'),
-               name => $_->get ('name')};
-            } @$accounts],
-          }];
-        });
-      } else {
-        #
+    if (defined $args{selected_account_id}) {
+      my @selected = grep { $_->{account_id} eq $args{selected_account_id} } @$links;
+      return $app->throw_error_json
+          ({reason => 'Selected account did not match linked accounts'})
+          unless @selected == 1;
+      return \@selected;
+    }
+    return $links unless $session_data->{action}->{select_account_on_multiple} and @$links > 1;
+    my @ids = map { $_->{account_id} } @$links;
+    return $app->db->select ('account', {
+      account_id => {-in => \@ids}, user_status => 1, admin_status => 1,
+    }, fields => ['account_id', 'name'], source_name => 'master')->then (sub {
+      my $accounts = $_[0]->all_as_rows;
+      return $app->throw_error_json ({status => 403, reason => 'Account disabled'}) unless @$accounts;
+      if (@$accounts == 1) {
+        my $id = $accounts->[0]->get ('account_id');
+        return [grep { $_->{account_id} eq $id } @$links];
       }
-      $links = [$links->[0]];
-    } # @$links
+      return {
+        multiple_accounts_found => 1,
+        accounts => [map { +{account_id => ''.$_->get ('account_id'), name => $_->get ('name')} } @$accounts],
+      };
+    });
+  })->then (sub {
+    my $links = shift;
+    return [$links] if ref $links eq 'HASH'; # Present the eligible choices.
+    $links = [$links->[0]] if @$links;
 
     my $token1 = '';
     my $token2 = '';

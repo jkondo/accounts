@@ -18,8 +18,11 @@ for my $condition (qw(valid expired revoked disabled)) {
       if ($condition eq 'expired') {
         return promised_sleep 61;
       } elsif ($condition eq 'revoked') {
-        return $t->post ([qw(session get)], {%{$f->{source}}, use_sk => 1})->then (sub {
-          return $t->post ([qw(session delete)], {session_sk_context => 'web-login', session_id => $_[0]->{json}->{items}->[0]->{session_id}});
+        return $t->post ([qw(session delete)], {%{$f->{source}}, use_sk => 1})->then (sub {
+          return $t->post (['info'], $f->{source});
+        })->then (sub {
+          my $source_info = $_[0]->{json};
+          test { ok !defined $source_info->{account_id}, 'Source session logged out' } $t->c;
         });
       } elsif ($condition eq 'disabled') {
         return $t->post ([qw(account admin_status)], {account_id => $f->{ids}->[0], admin_status => 2});
@@ -31,8 +34,25 @@ for my $condition (qw(valid expired revoked disabled)) {
         test { ok $sk; isnt $sk, $f->{source}->{sk} } $t->c;
       });
     })->then (sub {
+      if ($condition eq 'revoked') {
+        return $t->post ($redeem, $params)->then (sub {
+          return $t->post (['info'], {sk_context => 'web', sk => $_[0]->{json}->{sk}});
+        })->then (sub {
+          my $successor = $_[0]->{json};
+          test { is $successor->{account_id}, $f->{ids}->[0]; ok $successor->{no_email} } $t->c;
+        });
+      }
       return $t->are_errors ([$redeem, $params], [{status => 400, reason => 'Invalid or expired handoff'}]);
     });
-  } n => ($condition eq 'valid' ? 4 : 1), name => "Redeem a $condition grant";
+  } n => ($condition eq 'valid' ? 4 : $condition eq 'revoked' ? 3 : 1), name => "Redeem a $condition grant";
 }
 RUN;
+
+=head1 LICENSE
+
+Copyright 2026 Junya Kondo.
+
+This library is free software; you can redistribute it and/or modify
+it under the same terms as Perl itself.
+
+=cut

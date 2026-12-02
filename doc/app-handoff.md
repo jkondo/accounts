@@ -20,8 +20,8 @@
 1. アプリはログインのたびに新しいstateとPKCE verifierを生成する。ログイン側のWebサーバーは `/session` でsource contextの新しいセッションを作る。開始時に `handoff_client`、`handoff_state`（32〜128文字）、`handoff_challenge`（S256、43文字）を渡すと、このセッションの残り時間は最大10分になる。
 2. OAuthなら開始先は `/login`。従来どおり `/cb` でOAuthのstateを照合する。開始応答の `callback_state` はブラウザのCookie選択に使える。メールなら開始先は `/login/email/request`。既存の手順でコードを届け、同じセッションで同じアドレスとコードを `/login/email/verify` に渡す。
 3. 候補が複数ならログイン画面に候補を表示し、同じセッションで `/login/continue` に選んだ `selected_account_id` を送る。1件ならそのまま進む。本人とアカウントが確定してから発行できる。
-4. `/session/handoff/issue` に元の `sk`、`sk_context`、`client_info`（例 `{"platform":"ios"}`、最大1024バイトのJSONオブジェクト）をPOSTする。応答の `redirect_uri`、`code`、`state` でアプリに戻す。保留情報を一度だけ消費し、今回の認証方式の一時情報を取り除く。コードの保存にはハッシュを使い、有効期限は発行から60秒または元セッションの期限の早い方とする。
-5. アプリはHTTPS復帰先とstateを照合する。Webサーバーは `/session/handoff/redeem` に `client_id`、`code`、`code_verifier`、元の `sk_context` をPOSTする。AccountsはS256、元セッション、アカウントの有効性を確認し、通常セッション作成・履歴記録・コード消費を一括で確定する。Webサーバーは返された `sk` と `sk_expires` でアプリ用Cookieを設定する。
+4. `/session/handoff/issue` に元の `sk`、`sk_context`、`client_info`（例 `{"platform":"ios"}`、最大1024バイトのJSONオブジェクト）をPOSTする。応答の `redirect_uri`、`code`、`state` でアプリに戻す。保留情報を一度だけ消費し、今回の認証方式の一時情報を取り除く。コードの保存にはハッシュを使い、有効期限は発行から60秒とする。発行後に元セッションでログアウトしても、このコードは期限内に一度だけ交換できる。
+5. アプリはHTTPS復帰先とstateを照合する。Webサーバーは `/session/handoff/redeem` に `client_id`、`code`、`code_verifier`、元の `sk_context` をPOSTする。Accountsはコードの期限、クライアントとcontext、S256、交換時点のアカウントの有効性を確認し、通常セッション作成・履歴記録・コード消費を一括で確定する。Webサーバーは返された `sk` と `sk_expires` でアプリ用Cookieを設定する。
 6. 通常セッションでアプリが `/info` の `terms_version` を確認する。必要ならアプリの同意画面を表示し、利用者の同意後に既存の `/agree` で記録する。
 
 交換先の履歴には元セッションの公開識別子 `source_session_id`、`login_method`、OAuthの場合の `service_name`、呼び出し元が組み立てた `client_info` を記録する。キーやコードはこの履歴に含めない。
@@ -40,3 +40,20 @@
 ## 検証
 
 各エンドポイントのテストは `t/http/` にある。`handoff-login-methods.t` はOAuth・メールの各1件・複数件の候補で選んだ本人を確認し、通常セッションで規約同意を記録する。`handoff-recovery.t` は応答喪失、期限切れ、中断のあとに新しいログインで同じ本人に戻ることを確認する。セッション、リンク、失効、履歴はHTTP APIを通して検証する。ChromeでのOAuth操作は `t/browser/browser-session-handoff.t` で確認できる。
+
+## License
+
+Copyright 2026 Junya Kondo.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Affero General Public License for more details.
+
+You does not have received a copy of the GNU Affero General Public
+License along with this program, see <https://www.gnu.org/licenses/>.
