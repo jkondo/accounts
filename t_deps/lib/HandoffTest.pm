@@ -45,7 +45,7 @@ sub fresh_attempt ($$) {
   });
 }
 
-sub authenticate ($$) {
+sub authentication_submission ($$) {
   my ($t, $f) = @_;
   my $params = {%{$f->{source}}, handoff_client => 'iphone', handoff_state => $f->{state},
                 handoff_challenge => encode_web_base64url (sha256 $f->{verifier})};
@@ -53,7 +53,7 @@ sub authenticate ($$) {
   if ($f->{method} eq 'email') {
     return $t->post ([qw(login email request)], {%$params, addr => $f->{addr}, source_ipaddr => $f->{external_id}})->then (sub {
       my $secret = $_[0]->{json}->{secret_number} // die "No test email";
-      return $t->post ([qw(login email verify)], {%$source, addr => $f->{addr}, secret_number => $secret});
+      return [[qw(login email verify)], {%$source, addr => $f->{addr}, secret_number => $secret}];
     });
   }
   return $t->post (['login'], {%$params, server => 'oauth2server', callback_url => 'https://app.example.test/cb'})->then (sub {
@@ -61,8 +61,12 @@ sub authenticate ($$) {
     return $t->client_for ($url)->request (method => 'POST', url => $url, params => {account_id => $f->{external_id}});
   })->then (sub {
     my (undef, $query) = split /\?/, $_[0]->header ('Location'), 2;
-    return $t->post ("/cb?$query", $source);
+    return ["/cb?$query", $source];
   });
+}
+sub authenticate ($$) {
+  my ($t, $f) = @_;
+  return authentication_submission ($t, $f)->then (sub { return $t->post (@{$_[0]}) });
 }
 sub issue_params ($) { return {%{$_[0]->{source}}, client_info => '{"platform":"ios"}'} }
 sub redeem_params ($$) {

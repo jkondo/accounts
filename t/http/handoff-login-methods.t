@@ -3,7 +3,7 @@ use warnings;
 use Path::Tiny;
 use lib glob path (__FILE__)->parent->parent->parent->child ('t_deps/lib');
 use Tests;
-use HandoffTest qw(login_fixture authenticate issue_params issue_code redeem_params);
+use HandoffTest qw(login_fixture authentication_submission authenticate issue_params issue_code redeem_params);
 
 for my $method (qw(email oauth)) {
   for my $count (1, 2) {
@@ -77,6 +77,38 @@ Test {
     } $t->c;
   });
 } n => 3, name => 'Login uses the only eligible linked OAuth account';
+
+for my $method (qw(oauth email)) {
+  Test {
+    my $t = shift;
+    my ($f, $submission);
+    return login_fixture ($t, $method, 2)->then (sub {
+      $f = shift;
+      return authentication_submission ($t, $f);
+    })->then (sub {
+      $submission = shift;
+      # The provider response or email code is valid. Only eligibility changes.
+      return promised_for {
+        return $t->post ([qw(account admin_status)], {account_id => $_[0], admin_status => 2});
+      } $f->{ids};
+    })->then (sub {
+      return $t->post (@$submission)->then (sub {
+        die "Login accepted with all accounts disabled";
+      }, sub {
+        my $error = shift;
+        test {
+          is $error->{status}, 400;
+          is $error->{json}->{reason}, 'Account disabled';
+          ok !$error->{json}->{needs_account_selection};
+          ok !defined $error->{json}->{account_id};
+        } $t->c;
+      });
+    })->then (sub {
+      return $t->are_errors ([[qw(session handoff issue)], issue_params ($f)],
+                             [{status => 400, reason => 'Invalid or expired handoff'}]);
+    });
+  } n => 5, name => "$method cannot complete login with zero eligible accounts";
+}
 
 RUN;
 
