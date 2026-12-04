@@ -1,0 +1,53 @@
+name: Accounts HTTP and browser tests
+on:
+  push:
+    branches: [codex/accounts-review-ci-20261204]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      TEST_SHA: ffa5ab6389209f9dff1fdd35126b77f6043ab8c2
+      TEST_WD_BROWSER: chrome
+      IS_BROWSER_TEST: 1
+      TEST_MAX_CONCUR: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: pawjy/accounts
+          ref: refs/pull/4/head
+          persist-credentials: false
+      - name: Verify the reviewed revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          git log -1 --format='%H %s'
+      - name: Prepare dependencies
+        run: |
+          make deps-circleci
+          docker version --format '{{.Server.Version}}'
+      - name: Run the complete HTTP and Chrome test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CIRCLE_ARTIFACTS="$(mktemp -d)"
+          ./perl t_deps/bin/env-for-circleci.pl >"$RUNNER_TEMP/accounts-service.log" 2>&1 &
+          service_pid=$!
+          trap 'kill "$service_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..180}; do
+            if [[ -s "$CIRCLE_ARTIFACTS/ss.env" && -s "$CIRCLE_ARTIFACTS/ss.pid" ]]; then break; fi
+            kill -0 "$service_pid" || { echo 'Test services stopped before readiness'; exit 1; }
+            sleep 2
+          done
+          test -s "$CIRCLE_ARTIFACTS/ss.pid"
+          test -s "$CIRCLE_ARTIFACTS/ss.env"
+          export SS_ENV_FILE="$CIRCLE_ARTIFACTS/ss.env"
+          tests=(t/http/*.t t/browser/*.t)
+          echo "Running ${#tests[@]} files on $TEST_SHA"
+          set +e
+          prove --exec ./perl "${tests[@]}" >"$RUNNER_TEMP/prove.log" 2>&1
+          result=$?
+          set -e
+          awk '/^t\/(http|browser)\/[[:alnum:]_.-]+\.t +\.+ (ok|not ok)( |$)|^All tests successful\.|^Files=[0-9]+, Tests=[0-9]+|^Result: (PASS|FAIL)/' "$RUNNER_TEMP/prove.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$result"
